@@ -1,4 +1,5 @@
 """Backup scheduler using APScheduler"""
+import traceback
 from logging import getLogger
 from datetime import datetime
 from typing import Optional
@@ -6,6 +7,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.cron import CronTrigger
+
+import smtplib
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from email.mime.base import MIMEBase
+from email import encoders
 
 from core.config import Config
 from core.database import DeviceDatabase
@@ -115,14 +122,15 @@ class BackupScheduler:
                         logger.error(f"Failed to save backup for {device.name} to {type(output_module).__name__}: {e}")
                 
                 logger.info(f"Backup successful for {device.name}")
-                return device.name  # Return device name on success
+                return (device.name,True,None)  # Return device name on success
             else:
                 logger.warning(f"No config retrieved for {device.name}")
-                return None
+                return (device.name, False, f"No config retrieved for {device.name}")
                 
         except Exception as e:
-            logger.error(f"Backup failed for {device.name}: {e}")
-            return None
+            error_msg = traceback.format_exc() 
+            logger.error(f"Backup failed for {device.name}: {error_msg}")
+            return (device.name, False, str(error_msg))
     
     def run_backup(self):
         """Execute backup of all devices from input sources"""
@@ -169,19 +177,28 @@ class BackupScheduler:
             results = {'success': 0, 'failed': 0, 'total': len(all_devices)}
             max_workers = self.config.scheduler.max_workers
             successful_devices = []
+            failed_details = []
             
             # Execute backups in parallel
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                futures = {executor.submit(self._backup_single_device, device, output_modules): device for device in all_devices}
+                futures = {
+                    executor.submit(self._backup_single_device, device=device, output_modules=output_modules): 
+                    device for device in all_devices
+                }
                 
                 for future in as_completed(futures):
-                    device_name = future.result()
-                    if device_name:
+                    device_name, success, error = future.result()
+                    if success:
                         results['success'] += 1
                         successful_devices.append(device_name)
                     else:
                         results['failed'] += 1
+                        logger.error(f"Backup run failed: {error}")
+                        failed_details.append((device_name, error))
             
+            if failed_details:
+                self._send_error_email(failed_details)
+
             # Update database with devices and their backup timestamps
             self.database.upsert_devices(all_devices)
             logger.info(f"Updated {len(all_devices)} devices in database")
@@ -193,6 +210,53 @@ class BackupScheduler:
             logger.error(f"Backup run failed: {e}")
             return {'success': 0, 'failed': 0, 'total': 0}
     
+    def _send_error_email(self, details):
+        smtp_conf = self.config.get("smtp", {})
+        if not smtp_conf:
+            return
+        
+        subject = f"[BACKUP ALERT] EDNA Backup failed for {len(details)} device(s)"
+        
+        body = "EDNA reported the following errors during network backup:\n\n"
+        body = f"EDNA reported the attached errors during network backup. {len(details)} errors."
+
+        html_table = "<h2>Errors detail</h2><table border='1' style='border-collapse: collapse; font-family: monospace;'>"
+        html_table += "<tr style='background: #eee;'><th>Device</th><th>Stack Trace</th></tr>"
+    
+        for name, stack in details:
+            html_table += f"<tr><td><b>{name}</b></td><td><pre style='font-size: 11px;'>{stack}</pre></td></tr>"
+        html_table += "</table>"
+
+        # Creazione del messaggio MIME
+        message = MIMEMultipart()
+        message["From"] = smtp_conf.get("sender", "edna@metalsistem.com")
+        message["To"] = ", ".join(smtp_conf.get("receivers", []))
+        message["Subject"] = subject
+        message.attach(MIMEText(body, "plain"))
+
+        # Allegato
+        part = MIMEBase("application", "octet-stream")
+        part.set_payload(html_table.encode("utf-8"))
+        encoders.encode_base64(part)
+        part.add_header("Content-Disposition", "attachment; filename=errors.html")
+        message.attach(part)
+
+        try:
+            
+            # Connessione al server
+            server = smtplib.SMTP(smtp_conf.get("server"), smtp_conf.get("port"))
+            if smtp_conf.get("starttls", False):
+                server.starttls()  # Avvia la crittografia TLS
+            if smtp_conf.get("user", "") and smtp_conf.get("password", ""):
+                server.login(smtp_conf.get("user", ""), smtp_conf.get("password", ""))
+            
+            # Invio
+            server.send_message(message)
+            server.quit()
+            
+        except Exception as e:
+            logger.error(f"Error during SMTP send: {e}")
+
     def get_status(self):
         """Get scheduler status"""
         next_run = None

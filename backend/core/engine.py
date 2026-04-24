@@ -57,10 +57,12 @@ class BackupEngine:
         except NetMikoTimeoutException as e:
             logger.error(f"Timeout connecting to {device.name}: {str(e)}")
             logger.debug(format_exc())
+            raise NetMikoTimeoutException from e
             
         except NetMikoAuthenticationException as e:
             logger.error(f"Authentication failed for {device.name}: {str(e)}")
             logger.debug(format_exc())
+            raise NetMikoAuthenticationException from e
             
         except Exception as e:
             logger.error(f"Error backing up {device.name}:\n{format_exc()}")
