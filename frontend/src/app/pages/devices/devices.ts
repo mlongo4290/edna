@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, inject, OnInit, signal } from '@angular/core';
+import { Component, inject, OnDestroy, OnInit, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import { MessageService } from 'primeng/api';
 import { BadgeModule } from 'primeng/badge';
@@ -8,9 +8,10 @@ import { DialogModule } from 'primeng/dialog';
 import { IconFieldModule } from 'primeng/iconfield';
 import { InputIconModule } from 'primeng/inputicon';
 import { InputTextModule } from 'primeng/inputtext';
+import { ProgressBarModule } from 'primeng/progressbar';
 import { TableModule } from 'primeng/table';
 import { ToastModule } from 'primeng/toast';
-import { ApiService, Device } from '../../services/api.service';
+import { ApiService, Device, JobStatus } from '../../services/api.service';
 
 @Component({
     selector: 'app-devices',
@@ -24,11 +25,12 @@ import { ApiService, Device } from '../../services/api.service';
         BadgeModule,
         InputIconModule,
         IconFieldModule,
-        InputTextModule
+        InputTextModule,
+        ProgressBarModule,
     ],
     templateUrl: './devices.html',
 })
-export class DeviceComponent implements OnInit {
+export class DeviceComponent implements OnInit, OnDestroy {
     private apiService = inject(ApiService);
     private messageService = inject(MessageService);
     private router = inject(Router);
@@ -37,16 +39,42 @@ export class DeviceComponent implements OnInit {
     totalRecords = signal(0);
     loading = signal(false);
     viewBackupModal = signal(false);
-    lastLogContent = signal("");
-    backupDialogHeader = signal("");
+    lastLogContent = signal('');
+    backupDialogHeader = signal('');
     schedulerStatus = signal<{ is_running: boolean; last_run?: string; next_run?: string; cron: string }>({
         is_running: false,
-        cron: ""
+        cron: '',
     });
+
+    backupStatus = signal<JobStatus | null>(null);
+
+    private eventSource: EventSource | null = null;
 
     ngOnInit() {
         this.loadSchedulerStatus();
         this.loadDevices();
+        this.startStatusStream();
+    }
+
+    ngOnDestroy() {
+        this.eventSource?.close();
+    }
+
+    private startStatusStream() {
+        this.eventSource = new EventSource('/api/backup/stream');
+        this.eventSource.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+            const prev = this.backupStatus();
+            if (data.status === 'idle') {
+                this.backupStatus.set(null);
+            } else {
+                this.backupStatus.set(data as JobStatus);
+                if (prev?.status === 'running' && data.status !== 'running') {
+                    this.loadDevices();
+                    this.loadSchedulerStatus();
+                }
+            }
+        };
     }
 
     loadSchedulerStatus() {
@@ -58,9 +86,9 @@ export class DeviceComponent implements OnInit {
                 this.messageService.add({
                     severity: 'error',
                     summary: error.statusText || 'Error',
-                    detail: error.error?.message || 'Failed to load scheduler status'
+                    detail: error.error?.message || 'Failed to load scheduler status',
                 });
-            }
+            },
         });
     }
 
@@ -76,10 +104,10 @@ export class DeviceComponent implements OnInit {
                 this.messageService.add({
                     severity: 'error',
                     summary: error.statusText || 'Error',
-                    detail: error.error?.message || 'Failed to load devices'
+                    detail: error.error?.message || 'Failed to load devices',
                 });
                 this.loading.set(false);
-            }
+            },
         });
     }
 
@@ -94,9 +122,9 @@ export class DeviceComponent implements OnInit {
                 this.messageService.add({
                     severity: 'error',
                     summary: error.statusText || 'Error',
-                    detail: error.error?.message || 'Failed to download latest backup'
+                    detail: error.error?.message || 'Failed to load latest backup',
                 });
-            }
+            },
         });
     }
 
@@ -107,7 +135,7 @@ export class DeviceComponent implements OnInit {
                 const url = window.URL.createObjectURL(blob);
                 const a = document.createElement('a');
                 a.href = url;
-                a.download = device.name + "_latest.cfg";
+                a.download = device.name + '_latest.cfg';
                 a.click();
                 window.URL.revokeObjectURL(url);
             },
@@ -115,9 +143,9 @@ export class DeviceComponent implements OnInit {
                 this.messageService.add({
                     severity: 'error',
                     summary: error.statusText || 'Error',
-                    detail: error.error?.message || 'Failed to download latest backup'
+                    detail: error.error?.message || 'Failed to download latest backup',
                 });
-            }
+            },
         });
     }
 
@@ -126,27 +154,14 @@ export class DeviceComponent implements OnInit {
     }
 
     runBackup() {
-        this.messageService.add({
-            severity: 'info',
-            summary: 'Backup Started',
-            detail: 'Manual backup triggered'
-        });
-
         this.apiService.triggerBackup().subscribe({
-            next: () => {
-                this.messageService.add({
-                    severity: 'success',
-                    summary: 'Success',
-                    detail: 'Backup completed successfully'
-                });
-            },
             error: (error) => {
                 this.messageService.add({
                     severity: 'error',
                     summary: 'Error',
-                    detail: 'Backup failed: ' + (error.error?.message || error.message)
+                    detail: 'Backup failed: ' + (error.error?.message || error.message),
                 });
-            }
+            },
         });
     }
 
@@ -156,7 +171,7 @@ export class DeviceComponent implements OnInit {
                 this.messageService.add({
                     severity: 'success',
                     summary: 'Scheduler Stopped',
-                    detail: 'The backup scheduler has been stopped'
+                    detail: 'The backup scheduler has been stopped',
                 });
                 this.loadSchedulerStatus();
             },
@@ -164,9 +179,9 @@ export class DeviceComponent implements OnInit {
                 this.messageService.add({
                     severity: 'error',
                     summary: 'Error',
-                    detail: 'Failed to stop scheduler: ' + (error.error?.message || error.message)
+                    detail: 'Failed to stop scheduler: ' + (error.error?.message || error.message),
                 });
-            }
+            },
         });
     }
 
@@ -176,7 +191,7 @@ export class DeviceComponent implements OnInit {
                 this.messageService.add({
                     severity: 'success',
                     summary: 'Scheduler Started',
-                    detail: 'The backup scheduler has been started'
+                    detail: 'The backup scheduler has been started',
                 });
                 this.loadSchedulerStatus();
             },
@@ -184,9 +199,9 @@ export class DeviceComponent implements OnInit {
                 this.messageService.add({
                     severity: 'error',
                     summary: 'Error',
-                    detail: 'Failed to start scheduler: ' + (error.error?.message || error.message)
+                    detail: 'Failed to start scheduler: ' + (error.error?.message || error.message),
                 });
-            }
+            },
         });
     }
 }

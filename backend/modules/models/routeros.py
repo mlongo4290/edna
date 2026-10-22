@@ -8,10 +8,7 @@ class Routeros(DeviceModel):
     def get_commands(self):
         """Return commands for RouterOS devices"""
         return [
-            '/system resource print',
-            '/system package update print',
-            '/system routerboard print',
-            '/export',
+            '/export show-sensitive terse',
         ]
     
     def process_config(self, config: str) -> str:

@@ -17,6 +17,7 @@ from email import encoders
 from core.config import Config
 from core.database import DeviceDatabase
 from core.engine import BackupEngine
+from core.job_tracker import JobTracker
 from core.plugin_manager import PluginManager
 
 logger = getLogger(__name__)
@@ -132,10 +133,13 @@ class BackupScheduler:
             logger.error(f"Backup failed for {device.name}: {error_msg}")
             return (device.name, False, str(error_msg))
     
-    def run_backup(self):
+    def run_backup(self, job_id: Optional[str] = None):
         """Execute backup of all devices from input sources"""
         logger.info("Starting backup run...")
         self.last_run = datetime.now()
+        tracker = JobTracker()
+        if job_id is None:
+            job_id = tracker.create(total=0)
         
         try:
             # Load devices from all input sources
@@ -155,7 +159,12 @@ class BackupScheduler:
             
             if not all_devices:
                 logger.warning("No devices loaded from input sources")
+                if job_id:
+                    tracker.fail(job_id)
                 return {'success': 0, 'failed': 0, 'total': 0}
+
+            if job_id:
+                tracker.set_total(job_id, len(all_devices))
             
             # Load output modules
             output_modules = []
@@ -195,6 +204,8 @@ class BackupScheduler:
                         results['failed'] += 1
                         logger.error(f"Backup run failed: {error}")
                         failed_details.append((device_name, error))
+                    if job_id:
+                        tracker.increment(job_id, success=success)
             
             if failed_details:
                 self._send_error_email(failed_details)
@@ -203,11 +214,15 @@ class BackupScheduler:
             self.database.upsert_devices(all_devices)
             logger.info(f"Updated {len(all_devices)} devices in database")
             
+            if job_id:
+                tracker.complete(job_id)
             logger.info(f"Backup run completed: {results}")
             return results
-            
+
         except Exception as e:
             logger.error(f"Backup run failed: {e}")
+            if job_id:
+                tracker.fail(job_id)
             return {'success': 0, 'failed': 0, 'total': 0}
     
     def _send_error_email(self, details):

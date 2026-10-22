@@ -8,7 +8,6 @@ class CiscoIos(DeviceModel):
     def get_commands(self):
         """Return commands for Cisco IOS devices"""
         return [
-            'show version',
             'show running-config',
         ]
     

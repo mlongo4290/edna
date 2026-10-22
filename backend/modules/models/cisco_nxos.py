@@ -8,8 +8,6 @@ class CiscoNxos(DeviceModel):
     def get_commands(self) -> list:
         """Commands to retrieve configuration"""
         return [
-            'show version',
-            'show inventory',
             'show running-config'
         ]
     

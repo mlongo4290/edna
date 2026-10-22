@@ -29,6 +29,18 @@ export interface Status {
     };
 }
 
+export interface JobStatus {
+    id: string;
+    status: 'running' | 'completed' | 'failed';
+    current: number;
+    total: number;
+    percent: number;
+    succeeded: number;
+    failed: number;
+    started_at: string;
+    completed_at: string | null;
+}
+
 export interface LoginResponse {
     access_token: string;
     token_type: string;
@@ -77,8 +89,12 @@ export class ApiService {
         return this.http.get<{ content: string }>(`${this.apiUrl}/devices/${deviceName}/last_backup`);
     }
 
-    triggerBackup(): Observable<any> {
-        return this.http.post(`${this.apiUrl}/backup/run`, {});
+    triggerBackup(): Observable<{ job_id: string }> {
+        return this.http.post<{ job_id: string }>(`${this.apiUrl}/backup/run`, {});
+    }
+
+    getJobStatus(jobId: string): Observable<JobStatus> {
+        return this.http.get<JobStatus>(`${this.apiUrl}/jobs/${jobId}`);
     }
 
     startScheduler(): Observable<any> {

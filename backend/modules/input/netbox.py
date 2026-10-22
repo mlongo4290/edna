@@ -68,10 +68,13 @@ class Netbox(InputModule):
                     logger.warning(f"Device {nb_device.name} has no primary IP, skipping")
                     continue
                 
-                # Get device type from custom field (required)
+                # Get device type from custom field (required).
+                # NetBox select fields return {'value': '...', 'label': '...'} in newer API versions.
                 device_type = None
                 if nb_device.custom_fields:
                     device_type = nb_device.custom_fields.get(self.model_custom_field)
+                    if isinstance(device_type, dict):
+                        device_type = device_type.get('value')
                 
                 if not device_type:
                     logger.warning(f"Device {nb_device.name} has no {self.model_custom_field}, skipping")

@@ -1,6 +1,9 @@
 """FastAPI server"""
+import asyncio
+import json
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from typing import List
 from asyncio import create_task, to_thread
@@ -8,6 +11,7 @@ from pydantic import BaseModel
 
 from core.config import Config
 from core.database import DeviceDatabase
+from core.job_tracker import JobTracker
 from core.scheduler import BackupScheduler
 from core.plugin_manager import PluginManager
 from core.auth import AuthService, TokenData
@@ -23,6 +27,7 @@ logger = getLogger(__name__)
 # Global instances
 plugin_manager = PluginManager()
 device_db = DeviceDatabase()
+job_tracker = JobTracker()
 security = HTTPBearer()
 
 
@@ -121,14 +126,38 @@ def create_app(config: Config, scheduler: BackupScheduler) -> FastAPI:
     
     @app.post("/api/backup/run")
     async def trigger_backup(request: BackupRequest = None):
-        """Trigger a backup run"""
+        """Trigger a backup run and return a job_id to poll for progress"""
         try:
             logger.info("Manual backup triggered via API")
-            create_task(to_thread(scheduler.run_backup))
-            return {"status": "success", "message": "Backup started in background"}
+            job_id = job_tracker.create(total=0)
+            create_task(to_thread(scheduler.run_backup, job_id))
+            return {"status": "success", "job_id": job_id, "message": "Backup started in background"}
         except Exception as e:
             logger.error(f"Failed to start backup: {e}")
             raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get("/api/backup/stream")
+    async def backup_stream():
+        """SSE stream that pushes backup job progress to the client in real time"""
+        async def event_generator():
+            while True:
+                job = job_tracker.get_latest()
+                data = job if job else {"status": "idle"}
+                yield f"data: {json.dumps(data)}\n\n"
+                # Fast updates while a backup is running, slow heartbeat otherwise
+                if job and job["status"] == "running":
+                    await asyncio.sleep(0.5)
+                else:
+                    await asyncio.sleep(10)
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
     
     @app.get("/api/devices")
     async def get_devices() -> List[Device]:

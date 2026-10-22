@@ -8,7 +8,6 @@ class Fortios(DeviceModel):
     def get_commands(self):
         """Return commands for FortiOS devices"""
         return [
-            'get system status',
             'show | grep .',  # Avoids --More-- prompt
         ]
     
