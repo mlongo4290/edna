@@ -13,6 +13,8 @@ The filesystem output module stores a separate file for each configuration and r
 - **Python Backend** with Netmiko for SSH/Telnet connections
 - **Angular Frontend** for management and visualization
 - **Modular System** for input sources and output destinations
+- **Inputs**: NetBox, or SNMP (v2c/v3) subnet scan with per-vendor model and credential rules (see `config.example.yaml`)
+- **Email alerts** after each run: failed backups, failed inputs, devices with unknown model, devices no longer found
 - **Automatic Rotation** of backups (n historical files)
 - **YAML Configuration** without database
 - **Extensible** - easy to add new modules

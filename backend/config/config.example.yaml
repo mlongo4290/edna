@@ -33,8 +33,67 @@ input:
         fortinet:
           username: ${FORTINET_USERNAME:-admin}
           password: ${FORTINET_PASSWORD}
-      
+
       port: 22
+
+  # Subnet scan: discovers devices via SNMP, no NetBox needed (can be used alongside netbox,
+  # devices with the same IP are kept from the first input listed)
+  - type: scan
+    config:
+      subnets:
+        - 10.1.0.0/24
+      exclude:
+        - 10.1.0.254
+      # Every host is probed with each community / v3 user in order until one answers
+      snmp_communities:
+        - ${SNMP_COMMUNITY:-public}
+      snmp_v3:
+        - user: ${SNMPV3_USER:-edna}
+          auth_protocol: sha      # md5, sha, sha256, sha512
+          auth_key: ${SNMPV3_AUTH_KEY}
+          priv_protocol: aes      # des, aes, aes256
+          priv_key: ${SNMPV3_PRIV_KEY}
+      timeout: 1        # seconds per SNMP request
+      concurrency: 64   # hosts probed in parallel
+      # First matching rule wins: 'match' is a case-insensitive regex on sysDescr,
+      # 'oid' a sysObjectID prefix. 'model' is the netmiko device type, 'group' picks the credentials below.
+      # Devices answering SNMP but matching no rule are reported in the alert email and not backed up.
+      rules:
+        - { match: "NX-OS",              model: cisco_nxos,        group: cisco }
+        - { match: "SG300|SF300|CBS350", model: cisco_s300,        group: cisco }
+        - { match: "Cisco IOS",          model: cisco_ios,         group: cisco }
+        - { match: "RouterOS",           model: mikrotik_routeros, group: mikrotik }
+        - { oid: "1.3.6.1.4.1.12356",    model: fortinet,          group: fortinet }
+      # Devices without SNMP, backed up anyway
+      static:
+        - { name: old-switch, host: 10.1.0.200, model: cisco_ios, group: cisco }
+      default_username: ${EDNA_DEFAULT_USERNAME:-admin}
+      default_password: ${EDNA_DEFAULT_PASSWORD:-changeme}
+      groups:
+        cisco:
+          username: ${CISCO_USERNAME:-admin}
+          password: ${CISCO_PASSWORD}
+        mikrotik:
+          username: ${MIKROTIK_USERNAME:-admin}
+          password: ${MIKROTIK_PASSWORD}
+        fortinet:
+          username: ${FORTINET_USERNAME:-admin}
+          password: ${FORTINET_PASSWORD}
+
+# Alert email, sent after each backup run when something went wrong
+# (backup failed, input failed, unknown model found by scan, device not found anymore)
+smtp:
+  server: smtp.example.com
+  port: 25
+  starttls: false
+  user: ${SMTP_USER:-}
+  password: ${SMTP_PASSWORD:-}
+  sender: edna@example.com
+  receivers:
+    - netadmin@example.com
+
+# Devices no longer returned by any input are reported in each alert email for this many days, then forgotten
+missing_forget_days: 7
 
 # Output destinations - where to save backups (executed in sequence)
 output:

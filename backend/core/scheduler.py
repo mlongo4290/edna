@@ -1,5 +1,6 @@
 """Backup scheduler using APScheduler"""
 import traceback
+from html import escape
 from logging import getLogger
 from datetime import datetime
 from typing import Optional
@@ -144,6 +145,7 @@ class BackupScheduler:
         try:
             # Load devices from all input sources
             all_devices = []
+            alerts = []  # (device, problem) pairs that aren't backup failures, sent in the same email
             for source in self.config.input:
                 try:
                     input_module = self.plugin_manager.load_input_module(
@@ -151,14 +153,28 @@ class BackupScheduler:
                         source['config']
                     )
                     devices = input_module.get_devices()
-                    all_devices.extend(devices)
+                    # Same IP from two inputs (e.g. netbox + scan): keep the first one, as inputs are ordered
+                    known_hosts = {d.host for d in all_devices}
+                    all_devices.extend(d for d in devices if d.host not in known_hosts)
+                    for name, host, detail in getattr(input_module, 'unknown', []):
+                        alerts.append((f"{name} ({host})", f"UNKNOWN MODEL, not backed up: {detail}"))
                     logger.info(f"Loaded {len(devices)} devices from {source['type']}")
-                    
+
                 except Exception as e:
                     logger.error(f"Failed to load devices from {source['type']}: {e}")
-            
+                    alerts.append((f"input '{source['type']}'", f"INPUT FAILED: {traceback.format_exc()}"))
+
+            # Devices seen in previous runs but not returned now (switched off, SNMP down, renamed...)
+            current_names = {d.name for d in all_devices}
+            for d in self.database.get_all_devices():
+                if d.name not in current_names:
+                    alerts.append((f"{d.name} ({d.host})", f"NOT FOUND anymore, last seen {d.last_backup}"))
+            # Stop reporting missing devices after a while (decommissioned): they get dropped from the database
+            self.database.remove_stale_devices(hours=24 * self.config.get('missing_forget_days', 7))
+
             if not all_devices:
                 logger.warning("No devices loaded from input sources")
+                self._send_error_email(alerts or [("EDNA", "No devices loaded from input sources: nothing was backed up")])
                 if job_id:
                     tracker.fail(job_id)
                 return {'success': 0, 'failed': 0, 'total': 0}
@@ -207,8 +223,8 @@ class BackupScheduler:
                     if job_id:
                         tracker.increment(job_id, success=success)
             
-            if failed_details:
-                self._send_error_email(failed_details)
+            if failed_details or alerts:
+                self._send_error_email(failed_details + alerts)
 
             # Update database with devices and their backup timestamps
             self.database.upsert_devices(all_devices)
@@ -230,16 +246,17 @@ class BackupScheduler:
         if not smtp_conf:
             return
         
-        subject = f"[BACKUP ALERT] EDNA Backup failed for {len(details)} device(s)"
-        
-        body = "EDNA reported the following errors during network backup:\n\n"
-        body = f"EDNA reported the attached errors during network backup. {len(details)} errors."
+        subject = f"[BACKUP ALERT] EDNA reported {len(details)} problem(s)"
+
+        body = "EDNA reported the following problems during network backup:\n\n"
+        body += "\n".join(f"- {name}: {stack.strip().splitlines()[-1] if stack.strip() else ''}" for name, stack in details)
+        body += "\n\nFull details in the attached errors.html."
 
         html_table = "<h2>Errors detail</h2><table border='1' style='border-collapse: collapse; font-family: monospace;'>"
         html_table += "<tr style='background: #eee;'><th>Device</th><th>Stack Trace</th></tr>"
-    
+
         for name, stack in details:
-            html_table += f"<tr><td><b>{name}</b></td><td><pre style='font-size: 11px;'>{stack}</pre></td></tr>"
+            html_table += f"<tr><td><b>{escape(name)}</b></td><td><pre style='font-size: 11px;'>{escape(stack)}</pre></td></tr>"
         html_table += "</table>"
 
         # Creazione del messaggio MIME
